@@ -124,6 +124,13 @@ def train(cfg: Config) -> dict:
     print(f"dataset: {json.dumps(report)}")
 
     load_dtype = torch.bfloat16 if dev.precision == "bf16" else torch.float32   # fp16 AMP wants fp32 masters
+    import os
+    low_vram = os.environ.get("N21_LOW_VRAM") == "1"
+    if low_vram and dev.precision == "fp16":
+        # 4 GB GPUs (e.g. GTX 1650): frozen base weights in fp16 to fit; the LoRA A/B weights are still
+        # upcast to fp32 by PEFT (autocast_adapter_dtype=True), so AMP's grad scaler keeps working.
+        load_dtype = torch.float16
+        print("N21_LOW_VRAM=1 → frozen base weights in fp16 (LoRA weights stay fp32), logits only on the supervised tail")
     model = AutoModelForCausalLM.from_pretrained(cfg.model_id, dtype=load_dtype)
     model.config.use_cache = False
     lcfg = LoraConfig(r=cfg.r, lora_alpha=cfg.alpha, lora_dropout=cfg.dropout,
@@ -156,7 +163,30 @@ def train(cfg: Config) -> dict:
         report_to=[], seed=cfg.seed, bf16=dev.precision == "bf16", fp16=dev.precision == "fp16",
         use_cpu=dev.device == "cpu", remove_unused_columns=False, dataloader_pin_memory=False,
     )
-    trainer = Trainer(model=model, args=args, train_dataset=ds, data_collator=Collator(tok.pad_token_id),
+    class TailLossTrainer(Trainer):
+        """Same loss as the default, but logits are computed only from the first supervised position on.
+
+        The default forward builds logits for every position (seq × 152k vocab, upcast to fp32 for the loss):
+        ~600 MB per row, which does not fit next to the model on a 4 GB GPU. Positions with label -100 add
+        nothing to the loss, so cutting them off before lm_head changes memory, not the loss value.
+        """
+        def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+            import torch.nn.functional as F
+            labels = inputs["labels"]
+            sup = labels != IGNORE
+            L = labels.shape[1]
+            first = int(sup.float().argmax(dim=1)[sup.any(dim=1)].min()) if sup.any() else L - 1
+            keep = L - first + 1                                     # logits at positions first-1 … L-1
+            out = model(input_ids=inputs["input_ids"], attention_mask=inputs["attention_mask"], logits_to_keep=keep)
+            logits = out.logits[:, :-1, :].float()                   # position t predicts token t+1
+            tgt = labels[:, L - keep + 1:]
+            loss = F.cross_entropy(logits.reshape(-1, logits.shape[-1]), tgt.reshape(-1),
+                                   ignore_index=IGNORE, reduction="sum")
+            n = num_items_in_batch if num_items_in_batch is not None else sup.sum()
+            loss = loss / n
+            return (loss, out) if return_outputs else loss
+
+    trainer = (TailLossTrainer if low_vram else Trainer)(model=model, args=args, train_dataset=ds, data_collator=Collator(tok.pad_token_id),
                       callbacks=[Log()])
     t0 = time.time()
     trainer.train()
