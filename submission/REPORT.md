@@ -3,7 +3,7 @@
 Nhóm: NguyenCanhHieu-2A202603667 (cá nhân) · Máy: train trên laptop GTX 1650 4GB; bước 3 trên Colab T4, bước 4 trên Colab CPU · Adapter: live do tôi tự train
 Đường: LogiX · Model: Qwen/Qwen3-0.6B
 Repo: K5-L3A-Track3-Day21-NguyenCanhHieu-2A202603667-LoRASFT · Thành viên và đóng góp: xem `TEAM.md`
-Link adapter / GGUF: [điền link HF hoặc Drive] · Công cụ AI đã dùng: Claude Code (Claude Opus 5.5): cài môi trường, sửa lỗi OOM, chạy lệnh, nháp nhận xét và báo cáo
+Link adapter / GGUF: adapter `n21-lora.zip` https://drive.google.com/file/d/1CyM5r6STiiDrG_4QDWHQZfvDvmNoWWlQ/view?usp=sharing · GGUF: chưa upload (tạo lại được bằng `python steps/4_export.py --adapter adapters/n21-lora`) · Công cụ AI đã dùng: Claude Code (Claude Opus 5.5): cài môi trường, sửa lỗi OOM, chạy lệnh, nháp nhận xét và báo cáo
 
 ## 1 · Mask audit
 Ở mode `decision` chỉ 37/1194 token (3.1%) mang loss: khối `<tool_call>…</tool_call><|im_end|>` của quyết định cuối. System prompt, câu user, các lượt gọi tool trước và mọi tool result đều bị gán -100, vì tool result là dữ liệu thế giới trả về; train lên nó là dạy model tự bịa observation. Mode `everything` tính loss trên 1194/1194 token, kể cả tool result.
